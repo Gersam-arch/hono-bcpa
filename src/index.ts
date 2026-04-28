@@ -1,16 +1,11 @@
 import { Hono } from 'hono'
 import { serve } from '@hono/node-server'
-
-type User = {
-  id: string
-  name: string
-  email: string
-  password: string
-}
+import { db } from './db/index'
+import { users, type User, type NewUser } from './db/schema'
+import { eq } from 'drizzle-orm'
 
 type PublicUser = Omit<User, 'password'>
 
-const users: User[] = []
 const app = new Hono()
 
 const sanitizeUser = (user: User): PublicUser => {
@@ -20,13 +15,15 @@ const sanitizeUser = (user: User): PublicUser => {
 
 app.get('/', (c) => c.json({ message: 'Welcome to Hono Auth API' }))
 
-app.get('/users', (c) => {
-  return c.json(users.map(sanitizeUser))
+app.get('/users', async (c) => {
+  const allUsers = await db.select().from(users)
+  return c.json(allUsers.map(sanitizeUser))
 })
 
-app.get('/users/:id', (c) => {
+app.get('/users/:id', async (c) => {
   const id = c.req.param('id')
-  const user = users.find((item) => item.id === id)
+  const user = await db.select().from(users).where(eq(users.id, id)).get()
+  
   if (!user) {
     return c.json({ error: 'User not found' }, 404)
   }
@@ -49,7 +46,9 @@ app.post('/signup', async (c) => {
     return c.json({ error: 'name, email, and password are required' }, 400)
   }
 
-  if (users.some((user) => user.email === email)) {
+  // Check if email exists
+  const existingUser = await db.select().from(users).where(eq(users.email, email)).get()
+  if (existingUser) {
     return c.json({ error: 'Email already in use' }, 409)
   }
 
@@ -57,10 +56,12 @@ app.post('/signup', async (c) => {
     ? crypto.randomUUID()
     : Math.random().toString(36).slice(2, 10)
 
-  const newUser: User = { id, name, email, password }
-  users.push(newUser)
-
-  return c.json(sanitizeUser(newUser), 201)
+  const newUser: NewUser = { id, name, email, password }
+  await db.insert(users).values(newUser)
+  
+  const createdUser = await db.select().from(users).where(eq(users.id, id)).get()
+  
+  return c.json(sanitizeUser(createdUser!), 201)
 })
 
 app.post('/signin', async (c) => {
@@ -78,7 +79,8 @@ app.post('/signin', async (c) => {
     return c.json({ error: 'email and password are required' }, 400)
   }
 
-  const user = users.find((item) => item.email === email)
+  const user = await db.select().from(users).where(eq(users.email, email)).get()
+  
   if (!user || user.password !== password) {
     return c.json({ error: 'Invalid credentials' }, 401)
   }
